@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+build/
+dist/
+release_artifacts/
+*.spec.bak
+配置数据/
+.idea/
+.vscode/
+*.log
+.DS_Store
+Thumbs.db
