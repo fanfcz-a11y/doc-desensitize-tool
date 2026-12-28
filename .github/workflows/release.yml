@@ -1,0 +1,142 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的版本标签，例如 v1.0.0"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-x64:
+    name: 打包 win-x64
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+      - name: 解析版本号
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event.inputs.tag }}"
+          if (-not $tag) { $tag = "${{ github.ref_name }}" }
+          if (-not $tag.StartsWith("v")) { $tag = "v$tag" }
+          $version = $tag.TrimStart("v")
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 编译打包
+        shell: pwsh
+        run: pwsh packaging/build_windows.ps1 -Version "${{ steps.meta.outputs.version }}" -Arch "x64"
+      - name: 上传 x64 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-x64
+          path: release_artifacts/*
+
+  build-arm64:
+    name: 打包 win-arm64
+    runs-on: windows-11-arm
+    continue-on-error: true
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+      - name: 解析版本号
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event.inputs.tag }}"
+          if (-not $tag) { $tag = "${{ github.ref_name }}" }
+          if (-not $tag.StartsWith("v")) { $tag = "v$tag" }
+          $version = $tag.TrimStart("v")
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 编译打包
+        shell: pwsh
+        run: pwsh packaging/build_windows.ps1 -Version "${{ steps.meta.outputs.version }}" -Arch "arm64"
+      - name: 上传 arm64 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-arm64
+          path: release_artifacts/*
+
+  publish:
+    name: 发布 GitHub Release
+    needs: [build-x64, build-arm64]
+    if: always() && needs.build-x64.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+      - name: 解析版本号
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          if [ -z "$TAG" ]; then TAG="${{ github.ref_name }}"; fi
+          case "$TAG" in
+            v*) ;;
+            *) TAG="v$TAG" ;;
+          esac
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+      - name: 下载 x64 产物
+        uses: actions/download-artifact@v4
+        with:
+          name: release-x64
+          path: dist-release
+      - name: 下载 arm64 产物
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: release-arm64
+          path: dist-release
+      - name: 合并校验文件并补充说明
+        run: |
+          cd dist-release
+          if ls *.zip >/dev/null 2>&1; then
+            sha256sum *.zip | awk '{print tolower($1) "  " $2}' > SHA256SUMS.txt
+          fi
+          cp ../docs/使用说明.md ./使用说明.md
+          ls -la
+      - name: 创建或更新 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: 文稿脱敏与还原工具 ${{ steps.meta.outputs.tag }}
+          body: |
+            ## 文稿脱敏与还原工具 ${{ steps.meta.outputs.tag }}
+
+            Windows 免安装绿色版，纯本地离线运行。
+
+            ### 下载与使用
+            1. 下载下方 zip 压缩包并核对 `SHA256SUMS.txt`
+            2. 解压后双击 `文稿脱敏与还原工具.exe`
+            3. 详细步骤见 `使用说明.md`
+
+            ### 兼容性
+            - `win-x64`：适用于 Windows 11 / Windows 10 64 位电脑
+            - `win-arm64`：若本次发布包含该压缩包，可在 Windows 11 ARM 电脑原生运行
+            - 若未提供 ARM64 包，Windows 11 ARM64 也可通过系统自带的 x64 兼容运行 x64 绿色版
+
+            ### 注意
+            - 映射表 JSON 仅保存在本地，请勿发给外部 AI
+            - 脱敏和还原都会另存为新文件，不会覆盖原文
+          files: |
+            dist-release/*.zip
+            dist-release/SHA256SUMS.txt
+            dist-release/使用说明.md
+          fail_on_unmatched_files: true
